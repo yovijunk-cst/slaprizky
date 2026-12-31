@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Slap 3D — Custom Face &amp; Boss Edition</title>
+  <title>Slap 3D — Blush &amp; Leaderboard Edition</title>
   <style>
     :root {
       --bg: #090d16;
@@ -43,7 +43,7 @@
     .val { font-size: 1.2rem; font-weight: 800; }
 
     .bars { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-    .hp-wrap { width: 160px; }
+    .hp-wrap { width: 155px; }
     .hp-track {
       height: 10px; border-radius: 999px; background: #1e293b; overflow: hidden; margin-top: 4px;
     }
@@ -58,6 +58,15 @@
     }
     .mini-btn.sky { background: rgba(56,189,248,0.18); border-color: var(--sky); color: #bae6fd; }
     #faceInput { display: none; }
+
+    .board-box {
+      pointer-events: auto;
+      min-width: 195px;
+    }
+    .board-list {
+      margin: 6px 0 0; padding-left: 18px;
+      font-size: 0.78rem; color: #e2e8f0; line-height: 1.45;
+    }
 
     .callout {
       align-self: center;
@@ -121,13 +130,20 @@
         <label class="mini-btn sky" for="faceInput">Upload Foto Wajah</label>
         <input accept="image/*" id="faceInput" type="file" />
         <button class="mini-btn" id="resetFaceBtn" type="button">Reset Wajah</button>
+        <button class="mini-btn" id="resetBoardBtn" type="button">Reset Skor</button>
       </div>
 
       <div class="box" style="display:flex;gap:14px;">
         <div><div class="label">Level</div><div class="val" id="levelVal">1</div></div>
         <div><div class="label">Skor</div><div class="val" id="scoreVal">0</div></div>
+        <div><div class="label">Best</div><div class="val" id="bestVal">0</div></div>
         <div><div class="label">Combo</div><div class="val" id="comboVal">0x</div></div>
         <div><div class="label">KO</div><div class="val" id="koVal">0</div></div>
+      </div>
+
+      <div class="box board-box">
+        <div class="label">Leaderboard Lokal</div>
+        <ol class="board-list" id="boardList"></ol>
       </div>
     </div>
 
@@ -156,6 +172,8 @@
   <script type="module">
     import * as THREE from "https://unpkg.com/three@0.169.0/build/three.module.js";
 
+    const STORAGE_KEY = "slap3d_leaderboard_v1";
+
     const canvas = document.getElementById("gameCanvas");
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -182,7 +200,24 @@
     headMesh.scale.set(0.95, 1.12, 0.96);
     headGroup.add(headMesh);
 
-    // Aksesoris kepala (muncul saat pakai wajah default, sembunyi saat upload foto)
+    // Efek bekas merah di pipi kiri & kanan
+    const blushGeo = new THREE.SphereGeometry(0.24, 16, 16);
+    const leftBlushMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0, depthWrite: false });
+    const rightBlushMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0, depthWrite: false });
+    const leftBlush = new THREE.Mesh(blushGeo, leftBlushMat);
+    const rightBlush = new THREE.Mesh(blushGeo, rightBlushMat);
+    leftBlush.scale.set(1.15, 0.72, 0.35);
+    rightBlush.scale.set(1.15, 0.72, 0.35);
+    leftBlush.position.set(-0.66, -0.18, 0.74);
+    rightBlush.position.set(0.66, -0.18, 0.74);
+    leftBlush.rotation.y = -0.65;
+    rightBlush.rotation.y = 0.65;
+    headGroup.add(leftBlush, rightBlush);
+
+    let leftBlushAlpha = 0;
+    let rightBlushAlpha = 0;
+
+    // Aksesoris kepala (default)
     const decoGroup = new THREE.Group();
     headGroup.add(decoGroup);
 
@@ -215,7 +250,6 @@
     mouth.position.set(0, -0.42, 0.95);
     decoGroup.add(mouth);
 
-    // Mahkota kecil untuk Boss Lv.2+
     const crownMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.42, 0.52, 0.32, 6),
       new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.5, roughness: 0.25 })
@@ -241,7 +275,7 @@
       stars.push({ mesh: m, vel: new THREE.Vector3(), life: 0 });
     }
 
-    // Upload Foto Wajah ke Tekstur Bola
+    // Upload Foto Wajah
     let activeTexture = null;
     const faceInput = document.getElementById("faceInput");
     const resetFaceBtn = document.getElementById("resetFaceBtn");
@@ -252,11 +286,9 @@
       texCanvas.height = 512;
       const tctx = texCanvas.getContext("2d");
 
-      // Latar kulit netral di sisi belakang/samping
       tctx.fillStyle = "#e8be9e";
       tctx.fillRect(0, 0, texCanvas.width, texCanvas.height);
 
-      // Tempatkan foto di area depan UV bola
       const fw = 420, fh = 380;
       const fx = (texCanvas.width - fw) / 2;
       const fy = (texCanvas.height - fh) / 2;
@@ -320,11 +352,48 @@
       } catch (_) {}
     }
 
+    // Leaderboard lokal
+    let leaderboard = [];
+    try {
+      leaderboard = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      if (!Array.isArray(leaderboard)) leaderboard = [];
+    } catch (_) { leaderboard = []; }
+
+    const boardListEl = document.getElementById("boardList");
+    const bestValEl = document.getElementById("bestVal");
+
+    function renderLeaderboard() {
+      const top = leaderboard.slice(0, 5);
+      bestValEl.textContent = String(top.length ? top[0].score : 0);
+      if (!top.length) {
+        boardListEl.innerHTML = "<li style='color:#94a3b8;'>Belum ada catatan KO</li>";
+        return;
+      }
+      boardListEl.innerHTML = top.map((item) =>
+        `<li><strong>${item.score}</strong> pts · Lv.${item.level} · ${item.combo}x</li>`
+      ).join("");
+    }
+
+    function recordRun(finalScore, finalLevel, maxCombo) {
+      if (finalScore <= 0) return;
+      leaderboard.push({ score: finalScore, level: finalLevel, combo: maxCombo });
+      leaderboard.sort((a, b) => b.score - a.score);
+      leaderboard = leaderboard.slice(0, 5);
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(leaderboard)); } catch (_) {}
+      renderLeaderboard();
+    }
+
+    document.getElementById("resetBoardBtn").addEventListener("click", () => {
+      leaderboard = [];
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      renderLeaderboard();
+    });
+
     // State Boss & Pertarungan
     let level = 1;
     let enemyMaxHp = 100, enemyHp = 100;
     let playerHp = 100;
-    let score = 0, combo = 0, ko = 0;
+    let score = 0, combo = 0, maxCombo = 0, ko = 0;
     let turn = "player";
     let meterPos = 0, meterDir = 1;
     let slapAnim = 0, slapSide = 1;
@@ -377,6 +446,7 @@
 
       enemyHp = Math.max(0, enemyHp - dmg);
       combo = inCrit ? combo + 1 : 0;
+      if (combo > maxCombo) maxCombo = combo;
       score += dmg * (1 + Math.floor(combo / 2)) * level;
 
       slapSide *= -1;
@@ -384,6 +454,15 @@
       headVelRot.set((Math.random() - 0.5) * 0.4, slapSide * (inCrit ? 1.55 : 0.95), -slapSide * 0.65);
       shake = inCrit ? 0.25 : 0.12;
       mouth.scale.set(1.5, 2.2, 1);
+
+      if (inCrit) {
+        leftBlushAlpha = 0.85;
+        rightBlushAlpha = 0.85;
+      } else if (slapSide < 0) {
+        leftBlushAlpha = Math.min(0.9, leftBlushAlpha + 0.65);
+      } else {
+        rightBlushAlpha = Math.min(0.9, rightBlushAlpha + 0.65);
+      }
 
       playSlapSound(inCrit);
       spawnStars(new THREE.Vector3(slapSide * 0.7, 0, 1.1), inCrit ? 9 : 5);
@@ -397,6 +476,7 @@
         turnLabel.textContent = "Boss Lv." + level + " KO!";
         restartBtn.style.display = "inline-block";
         showCallout("KO!!", "#22c55e");
+        recordRun(score, level, maxCombo);
         updateHud();
         return;
       }
@@ -466,11 +546,14 @@
             showCallout("KENA BALAS! -" + dmg, "#ef4444");
             updateHud();
             if (playerHp <= 0) {
+              recordRun(score, level, maxCombo);
               level = 1;
               enemyMaxHp = 100;
               enemyHp = 100;
               playerHp = 100;
+              score = 0;
               combo = 0;
+              maxCombo = 0;
               showCallout("K.O. KAMU! Reset Lv.1", "#ef4444");
               updateHud();
             }
@@ -492,6 +575,12 @@
       } else {
         handGroup.position.set(2.4 * slapSide, -0.4, 2.5);
       }
+
+      // Fade bekas merah pipi
+      leftBlushAlpha = Math.max(0, leftBlushAlpha - dt * 0.26);
+      rightBlushAlpha = Math.max(0, rightBlushAlpha - dt * 0.26);
+      leftBlushMat.opacity = leftBlushAlpha;
+      rightBlushMat.opacity = rightBlushAlpha;
 
       headGroup.rotation.x = THREE.MathUtils.lerp(headGroup.rotation.x, headVelRot.x, 0.25);
       headGroup.rotation.y = THREE.MathUtils.lerp(headGroup.rotation.y, headVelRot.y, 0.25);
@@ -521,6 +610,7 @@
       requestAnimationFrame(animate);
     }
 
+    renderLeaderboard();
     updateHud();
     requestAnimationFrame(animate);
   </script>
